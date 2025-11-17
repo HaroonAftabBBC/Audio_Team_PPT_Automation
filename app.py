@@ -876,6 +876,15 @@ def automate_ppt(prs, dfs, title, show_name, podcast_count):
 
 # ============= Streamlit App =============
 
+import io
+import os
+import re
+import time
+from datetime import datetime
+
+import pandas as pd
+import streamlit as st
+
 # Page setup 
 st.set_page_config(page_title="Presentation Builder", layout="wide")
 
@@ -947,9 +956,17 @@ if "result_modal_open" not in st.session_state:
     st.session_state.result_modal_open = False
 if "last_result" not in st.session_state:
     st.session_state.last_result = {"ok": None, "message": ""}
+# store generated PPT in memory for download
+if "generated_ppt_data" not in st.session_state:
+    st.session_state.generated_ppt_data = None
+if "generated_ppt_filename" not in st.session_state:
+    st.session_state.generated_ppt_filename = None
 
 # Header & Title
-st.markdown("<h1 style='text-align:center; margin-bottom:6px;'>Audio Team Growth Forum PowerPoint Automation</h1>", unsafe_allow_html=True)
+st.markdown(
+    "<h1 style='text-align:center; margin-bottom:6px;'>Audio Team Growth Forum PowerPoint Automation</h1>",
+    unsafe_allow_html=True
+)
 
 # --- Title + Show name + podcast count ---
 col_title, col_show, col_podcasts = st.columns(3)
@@ -1006,7 +1023,11 @@ for r in range(rows):
         header, helptext, types = labels[idx]
         with cols[c]:
             st.markdown(f"#### {header}")
-            st.markdown(f"<div style='font-size:15px; font-weight:600; color:#a1a1a1; margin-top:-10px; margin-bottom:6px;'>{helptext}</div>",unsafe_allow_html=True)
+            st.markdown(
+                "<div style='font-size:15px; font-weight:600; color:#a1a1a1; "
+                "margin-top:-10px; margin-bottom:6px;'>{}</div>".format(helptext),
+                unsafe_allow_html=True
+            )
             uploaded[header] = st.file_uploader(
                 label="",
                 type=types,
@@ -1044,6 +1065,9 @@ def run_processing_and_save(title_str, show_name_str, podcast_count_str, files_d
     Reads all uploaded Excel files into st.session_state.dfs, loads the template
     as a python-pptx Presentation, and calls:
         automate_ppt(prs, dfs, title, show_name, podcast_count)
+
+    Instead of saving to a server path, this stores the generated PPTX
+    in st.session_state.generated_ppt_data for download via st.download_button.
     """
     excel_keys = [f"File {i}" for i in range(1, 6)]
     total_steps = 10
@@ -1069,6 +1093,8 @@ def run_processing_and_save(title_str, show_name_str, podcast_count_str, files_d
             tick(1)
             time.sleep(0.03)
     except Exception as e:
+        st.session_state.generated_ppt_data = None
+        st.session_state.generated_ppt_filename = None
         return False, f"Error reading Excel files: {e}"
 
     # 2) Load PPTX template
@@ -1081,6 +1107,8 @@ def run_processing_and_save(title_str, show_name_str, podcast_count_str, files_d
             pass
         prs = Presentation(tmpl)
     except Exception as e:
+        st.session_state.generated_ppt_data = None
+        st.session_state.generated_ppt_filename = None
         return False, f"Error loading PowerPoint template: {e}"
 
     tick(2); time.sleep(0.05)
@@ -1095,19 +1123,26 @@ def run_processing_and_save(title_str, show_name_str, podcast_count_str, files_d
             podcast_count=podcast_count_str
         )
 
-        # 4) Save output
-        out_dir = os.path.expanduser("~/Downloads")
-        os.makedirs(out_dir, exist_ok=True)
+        # 4) Save output to memory instead of disk
         safe_title = sanitize_filename(title_str)
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        out_path = os.path.join(out_dir, f"{safe_title} (generated {ts}).pptx")
+        filename = f"{safe_title} (generated {ts}).pptx"
 
-        generated_prs.save(out_path)
+        buffer = io.BytesIO()
+        generated_prs.save(buffer)
+        buffer.seek(0)
+        ppt_bytes = buffer.getvalue()
+
+        st.session_state.generated_ppt_data = ppt_bytes
+        st.session_state.generated_ppt_filename = filename
+
         tick(2); time.sleep(0.05)
 
-        return True, f"Presentation saved to: {out_path}"
+        return True, f"Presentation ready: {filename}"
 
     except Exception as e:
+        st.session_state.generated_ppt_data = None
+        st.session_state.generated_ppt_filename = None
         return False, f"automate_ppt failed: {e}"
 
 # Run Button
@@ -1149,6 +1184,17 @@ if st.session_state.result_modal_open:
             if st.session_state.last_result["ok"]:
                 st.success("Everything is correct ✅")
                 st.write(st.session_state.last_result["message"])
+
+                # Download button inside modal
+                if st.session_state.generated_ppt_data:
+                    st.download_button(
+                        label="Download PowerPoint",
+                        data=st.session_state.generated_ppt_data,
+                        file_name=st.session_state.generated_ppt_filename or "presentation.pptx",
+                        mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                        use_container_width=True,
+                    )
+
                 st.balloons()
             else:
                 st.error("Something went wrong ❌")
@@ -1157,6 +1203,17 @@ if st.session_state.result_modal_open:
     else:
         if st.session_state.last_result["ok"]:
             st.success(f"Everything is correct ✅\n\n{st.session_state.last_result['message']}")
+
+            # Fallback download button (no modal support)
+            if st.session_state.generated_ppt_data:
+                st.download_button(
+                    label="Download PowerPoint",
+                    data=st.session_state.generated_ppt_data,
+                    file_name=st.session_state.generated_ppt_filename or "presentation.pptx",
+                    mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                    use_container_width=True,
+                )
+
         else:
             st.error(f"Something went wrong ❌\n\n{st.session_state.last_result['message']}")
         st.button("Dismiss", on_click=close_modal)
